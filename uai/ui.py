@@ -315,7 +315,7 @@ def stdout_to_stderr(enabled=True):
                 os.close(saved)
 
 
-def run_interactive(argv):
+def run_interactive(argv, env=None):
     """Run a program that owns the terminal (ollama run, ollama launch) and return its exit code.
 
     On macOS and Linux Ctrl+C sends SIGINT to us and to the child. `ollama run` uses Ctrl+C to stop
@@ -330,7 +330,7 @@ def run_interactive(argv):
     except (ValueError, OSError, AttributeError):  # not the main thread
         old = None
     try:
-        return subprocess.call(argv)
+        return subprocess.call(argv, env=env) if env is not None else subprocess.call(argv)
     finally:
         if old is not None:
             signal.signal(signal.SIGINT, old)

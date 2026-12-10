@@ -55,6 +55,8 @@ def _default_feature_args(name, p):
         p.add_argument("tool", nargs="?", default=None, choices=["claude", "codex", "opencode"],
                        help="which coding agent")
         p.add_argument("--model", dest="model", default=None, help="Ollama model (default: my-ai)")
+        p.add_argument("--mcp", action="append", default=None, metavar="NAME=URL", help="connect an MCP server for this session only, as name=url (or just the url); "
+                            "repeat it for more servers")
     elif name == "me":
         p.add_argument("fact", nargs="*", help="a fact to remember, in quotes")
         p.add_argument("--show", action="store_true", help="show the saved facts")

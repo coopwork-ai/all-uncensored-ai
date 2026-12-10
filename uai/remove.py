@@ -39,6 +39,9 @@ def plan(st, local, ollama_present=True):
     mf = my.get("modelfile")
     if mf and Path(mf).is_file() and _inside_home(mf):
         items.append({"kind": "file", "name": mf, "label": "Modelfile %s" % mf})
+    oc = Path(state.HOME) / "opencode-mcp.json"  # written by `uai code opencode --mcp`
+    if oc.is_file():
+        items.append({"kind": "file", "name": str(oc), "label": "OpenCode MCP file %s" % oc})
     if st.get("ollama_installed_by_us") and ollama_present:
         items.append({"kind": "ollama", "name": "ollama", "method": st.get("ollama_install_method"),
                       "label": "Ollama itself (installed by uai)"})

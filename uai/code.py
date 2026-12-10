@@ -1,13 +1,24 @@
 """uai code [claude|codex|opencode]: start a coding agent on your local model via `ollama launch`.
 
-Syntax (Ollama docs, CLI reference): `ollama launch <integration> --model <model>`.
+Syntax (Ollama docs, CLI reference): `ollama launch <integration> --model <model> [-- <agent args>]`.
 `ollama launch` needs Ollama 0.15 or newer. Coding agents want at least 64K context.
+
+`--mcp name=url` connects an MCP server for this session only, without touching the agent's own
+settings: Claude Code gets `--mcp-config`, Codex gets `-c mcp_servers.<name>.url=...` (both after
+the `--` that ollama launch passes through), and OpenCode gets `OPENCODE_CONFIG`, a file in uai's
+folder that OpenCode merges with its other config. OpenCode takes no extra arguments here, because
+`ollama launch` skips its context sizing for OpenCode when arguments are passed.
 """
 
+import ipaddress
+import json
+import os
+import re
 import shutil
 import subprocess
+import urllib.parse
 
-from uai import fit, modelfile, ollama, ui, update
+from uai import fit, modelfile, ollama, state, ui, update
 
 TOOLS = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 TOOL_ORDER = ["claude", "codex", "opencode"]
@@ -21,13 +32,101 @@ INSTALL_HINTS = {
 }
 
 
+MCP_HELP = ("connect an MCP server for this session only, as name=url (or just the url); "
+            "repeat it for more servers")
+OPENCODE_MCP_FILE = "opencode-mcp.json"
+
+
 def add_arguments(p):
     p.add_argument("tool", nargs="?", choices=TOOL_ORDER, default=None, help="coding agent to start")
     p.add_argument("--model", dest="model", default=None, help="Ollama model (default: my-ai)")
+    p.add_argument("--mcp", action="append", default=None, metavar="NAME=URL", help=MCP_HELP)
 
 
-def launch_argv(exe, tool, model):
-    return [exe or "ollama", "launch", tool, "--model", model]
+def launch_argv(exe, tool, model, extra=None):
+    argv = [exe or "ollama", "launch", tool, "--model", model]
+    if extra:
+        argv += ["--"] + list(extra)
+    return argv
+
+
+def _is_local(host):
+    """localhost, a loopback or a private network address (a server on this computer or this LAN)."""
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private or ip.is_link_local
+
+
+def parse_mcp(values):
+    """`--mcp` values -> [{"name", "url"}]. Each value is `name=url` or a bare url, whose name is
+    then the first part of its host (`https://coopwork.ai/mcp` -> `coopwork`). Raises ValueError."""
+    servers = []
+    for raw in values or []:
+        raw = str(raw).strip()
+        name, sep, url = raw.partition("=")
+        if not sep or "://" in name:
+            name, url = "", raw
+        url = url.strip()
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        if parts.scheme not in ("http", "https") or not host:
+            raise ValueError("--mcp needs an http or https address, like coop=https://coopwork.ai/mcp "
+                             "(got %r)" % raw)
+        if not name.strip():
+            label = host.split(".")[0]
+            name = label if re.match(r"[A-Za-z]", label) and not _is_ip(host) else "mcp"
+        name = re.sub(r"[^A-Za-z0-9_-]+", "-", name.strip()).strip("-")[:40] or "mcp"
+        if any(sv["name"] == name for sv in servers):
+            raise ValueError("Two MCP servers are named %s. Give each its own name: name=url." % name)
+        servers.append({"name": name, "url": url})
+    return servers
+
+
+def _is_ip(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def mcp_warnings(servers):
+    out = []
+    for sv in servers:
+        parts = urllib.parse.urlsplit(sv["url"])
+        if parts.scheme == "http" and not _is_local(parts.hostname or ""):
+            out.append("%s uses plain http to another network, so what the agent sends it is not "
+                       "encrypted. Use https." % sv["name"])
+    if servers:
+        out.append("Your model still runs on this computer, but whatever the agent sends to an MCP "
+                   "server leaves it. Run the server yourself to keep it all in your network.")
+    return out
+
+
+def mcp_launch(tool, servers, home=None):
+    """What `ollama launch` needs for these MCP servers: (extra agent args, extra env)."""
+    if not servers:
+        return [], {}
+    if tool == "claude":
+        cfg = {"mcpServers": {sv["name"]: {"type": "http", "url": sv["url"]} for sv in servers}}
+        return ["--mcp-config", json.dumps(cfg, separators=(",", ":"))], {}
+    if tool == "codex":
+        extra = []
+        for sv in servers:
+            extra += ["-c", "mcp_servers.%s.url=%s" % (sv["name"], json.dumps(sv["url"]))]
+        return extra, {}
+    # opencode: a config file of our own that OpenCode merges with its others
+    folder = home or state.HOME
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / OPENCODE_MCP_FILE
+    cfg = {"$schema": "https://opencode.ai/config.json",
+           "mcp": {sv["name"]: {"type": "remote", "url": sv["url"], "enabled": True} for sv in servers}}
+    path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    return [], {"OPENCODE_CONFIG": str(path)}
 
 
 def _size_of_installed(st, models):
@@ -90,6 +189,16 @@ def cmd(args, hw, models):
     if tool not in TOOLS:
         return ollama.fail(js, "usage: uai code [claude|codex|opencode]", 2)
     model = ollama.as_text(ollama.opt(args, "model")) or modelfile.MY_AI
+    mcp_values = ollama.opt(args, "mcp")
+    if isinstance(mcp_values, str):
+        mcp_values = [mcp_values]
+    try:
+        servers = parse_mcp(mcp_values)
+    except ValueError as e:
+        return ollama.fail(js, str(e), 2)
+    if servers and tool == "opencode" and os.environ.get("OPENCODE_CONFIG"):
+        return ollama.fail(js, "OPENCODE_CONFIG is already set, so uai cannot add MCP servers to "
+                               "OpenCode. Add them to that file instead.", 2)
 
     if not ollama.installed():
         return ollama.fail(js, "Ollama is not installed. Run uai first.")
@@ -118,12 +227,18 @@ def cmd(args, hw, models):
                         % (model, TOOLS[tool]))
     if not shutil.which(tool):
         warnings.append(INSTALL_HINTS[tool])
-    argv = launch_argv(ollama.exe(), tool, name)
-    shown = " ".join(["ollama"] + argv[1:])
+    warnings += mcp_warnings(servers)
+    extra, env = mcp_launch(tool, servers)
+    argv = launch_argv(ollama.exe(), tool, name, extra)
+    shown = " ".join(["%s=%s" % kv for kv in env.items()] + ["ollama"] + argv[1:])
 
     if js:
-        ui.print_json({"ok": True, "tool": tool, "model": name, "ollama_version": ver, "context": ctx,
-                       "warnings": warnings, "command": ["ollama"] + argv[1:]})
+        out = {"ok": True, "tool": tool, "model": name, "ollama_version": ver, "context": ctx,
+               "warnings": warnings, "command": ["ollama"] + argv[1:]}
+        if servers:
+            out["mcp"] = servers
+            out["env"] = env
+        ui.print_json(out)
         return 0
 
     ui.info("Recommended context for coding agents: 64K tokens (65536).")
@@ -136,9 +251,11 @@ def cmd(args, hw, models):
                 ui.ok("my-ai now has 64K context.")
     for w in warnings:
         ui.warn(w)
+    for sv in servers:
+        ui.info("MCP server for this session: %s (%s)" % (sv["name"], sv["url"]))
     ui.info("Starting: %s" % shown)
     try:
-        return ui.run_interactive(argv)
+        return ui.run_interactive(argv, env=dict(os.environ, **env) if env else None)
     except KeyboardInterrupt:
         return 0
     except (OSError, subprocess.SubprocessError) as e:

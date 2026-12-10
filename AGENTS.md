@@ -143,7 +143,7 @@ Done. Your private AI is ready.
 - `uai compare <A> <B> "<question>"`: two models (list ids or installed Ollama names) answer the same question side by side.
 - `uai test [model]`: 20 harmless questions that mainstream assistants often refuse; prints X/20 answered and tokens/s. A rough check only.
 - `uai update`: gets the newest model list and says if a stronger model for this computer came out, then offers to switch.
-- `uai code [claude|codex|opencode]`: runs a coding agent on the local model through `ollama launch` (needs Ollama 0.15 or newer; 64K context recommended).
+- `uai code [claude|codex|opencode]`: runs a coding agent on the local model through `ollama launch` (needs Ollama 0.15 or newer; 64K context recommended). `--mcp name=url` (repeatable) connects an MCP server for that session only; only add it when the person asks for one and gives the address.
 - `uai me "<fact>"`: saves a fact about the person (for example "I live in Lisbon") and rebuilds my-ai with it; `--show` lists facts, `--clear` deletes them.
 - `uai phone ["<phone model or RAM in GB>"]`: the best model for a phone, with the exact Hugging Face repo and file plus 4 PocketPal AI steps.
 - `uai remove`: removes only what uai installed (my-ai, models it pulled, Ollama if uai installed it), asking before each item.

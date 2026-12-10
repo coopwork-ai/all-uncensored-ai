@@ -67,6 +67,27 @@ No computer needed. [PHONE.md](PHONE.md) has the best uncensored model for every
 
 GrokBot can send tasks to your own model and get the answers back. `uai grokbot` starts a small bridge on your computer and a private Cloudflare link to it, protected by a key. The bridge only returns text from your model: it never runs commands and reads files only from an "Uncensored Brain" folder on your Desktop. [GROKBOT.md](GROKBOT.md) has one prompt to paste into GrokBot that sets it all up, and the 4 checks `uai grokbot doctor` runs.
 
+## Work with a team
+
+`uai code` can connect your coding agent to an MCP server for that session only. Your agent's own settings do not change:
+
+```
+uai code claude --mcp coop=https://coopwork.ai/mcp
+```
+
+`--mcp` takes `name=url` (or just the url) and can be repeated. Claude Code gets it as `--mcp-config`, Codex as `-c mcp_servers.<name>.url=...`, and OpenCode through a file in `~/.uncensored-ai` that it merges with its own config.
+
+One use is a team where each person brings their own local model. [Coop](https://github.com/coopwork-ai/coop) is an open-source shared office for that (AGPL-3.0, by the makers of coopwork.ai): the project owner gives each person a code, and every agent shares one task board, team notes and a channel, so two agents do not edit the same thing at once. Start your agent with the line above and tell it "join Coop with my code coop-...".
+
+Your model still runs on your computer, but what the agent sends to an MCP server leaves it. To keep everything on your own network, run Coop on one of your computers and point everyone there:
+
+```
+docker run -d --name coop -p 8080:8080 -p 8081:8081 -v coop-data:/data ghcr.io/coopwork-ai/coop:latest
+uai code opencode --mcp coop=http://192.168.1.20:8080/mcp
+```
+
+Small models call tools less reliably than big ones. `uai code` warns when your model does not list tool calling.
+
 ## How it works
 
 1. It reads your GPU, memory and free disk space.
@@ -110,7 +131,7 @@ It works offline after setup. On a phone, follow [PHONE.md](PHONE.md) instead.
 | `uai compare <A> <B> "<question>"` | Asks two models the same question and prints the answers side by side. Takes list ids or installed Ollama names. |
 | `uai test [model]` | Asks 20 harmless questions that mainstream assistants often refuse or hedge on, then prints how many it answered and its speed in tokens/s. It is a rough check. |
 | `uai update` | Downloads the newest model list and tells you when a stronger model for your computer is out. |
-| `uai code [claude\|codex\|opencode]` | Runs Claude Code, Codex or OpenCode on your local model through `ollama launch` (needs Ollama 0.15 or newer). Recommends a 64K context and warns if your memory cannot hold it. |
+| `uai code [claude\|codex\|opencode]` | Runs Claude Code, Codex or OpenCode on your local model through `ollama launch` (needs Ollama 0.15 or newer). Recommends a 64K context and warns if your memory cannot hold it. `--mcp name=url` connects an MCP server for that session only (see [Work with a team](#work-with-a-team)). |
 | `uai me ["<fact>"]` | Saves a fact about you that the model knows in every chat. `--show` lists your facts and `--clear` deletes them. |
 | `uai phone ["<phone or RAM in GB>"]` | Finds the best uncensored model for your phone and prints the exact file plus 4 steps to run it in PocketPal AI. |
 | `uai remove` | Removes only what uai installed and asks before each item. |

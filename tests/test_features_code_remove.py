@@ -1,6 +1,8 @@
+import json
 import os
 import sys
 import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -79,6 +81,110 @@ class CodeTests(FeatureTest):
     def test_bad_tool(self):
         c, data, _ = self.run_json(code.cmd, Args(json=True, tool="vim"), {}, [])
         self.assertEqual(c, 2)
+
+    # --mcp: an MCP server for this session only
+
+    def test_parse_mcp(self):
+        self.assertEqual(code.parse_mcp(["coop=https://coopwork.ai/mcp"]),
+                         [{"name": "coop", "url": "https://coopwork.ai/mcp"}])
+        # a bare url takes the first part of its host as name; an IP gets "mcp"
+        self.assertEqual(code.parse_mcp(["https://coopwork.ai/mcp", "http://127.0.0.1:8080/mcp"]),
+                         [{"name": "coopwork", "url": "https://coopwork.ai/mcp"},
+                          {"name": "mcp", "url": "http://127.0.0.1:8080/mcp"}])
+        # an "=" inside the url does not split it
+        self.assertEqual(code.parse_mcp(["https://x.example/mcp?a=b"])[0]["url"], "https://x.example/mcp?a=b")
+        self.assertEqual(code.parse_mcp(["my team!=https://x.example/mcp"])[0]["name"], "my-team")
+        self.assertEqual(code.parse_mcp(None), [])
+        for bad in (["coop=ftp://coopwork.ai"], ["coop"], ["coop=https://"],
+                    ["a=https://x.example/mcp", "a=https://y.example/mcp"]):
+            with self.assertRaises(ValueError):
+                code.parse_mcp(bad)
+
+    def test_mcp_warnings(self):
+        local = code.mcp_warnings(code.parse_mcp(["http://localhost:8080/mcp", "lan=http://192.168.1.20:8080/mcp"]))
+        self.assertFalse(any("plain http" in w for w in local))
+        remote = code.mcp_warnings(code.parse_mcp(["team=http://coop.example.com/mcp"]))
+        self.assertTrue(any("plain http" in w for w in remote))
+        self.assertTrue(any("leaves it" in w for w in remote))
+        self.assertEqual(code.mcp_warnings([]), [])
+
+    def test_launch_argv_extra(self):
+        self.assertEqual(code.launch_argv("ollama", "codex", "my-ai", ["-c", "x=1"]),
+                         ["ollama", "launch", "codex", "--model", "my-ai", "--", "-c", "x=1"])
+
+    def test_claude_mcp_config_after_dash(self):
+        self.patches()
+        c, data, _ = self.run_json(code.cmd, Args(json=True, tool="claude", mcp=["coop=https://coopwork.ai/mcp"]),
+                                   {"budget_gb": 24}, [M])
+        self.assertEqual(c, 0)
+        self.assertEqual(data["command"][:6], ["ollama", "launch", "claude", "--model", "my-ai:latest", "--"])
+        self.assertEqual(data["command"][6], "--mcp-config")
+        self.assertEqual(json.loads(data["command"][7]),
+                         {"mcpServers": {"coop": {"type": "http", "url": "https://coopwork.ai/mcp"}}})
+        self.assertEqual(data["mcp"], [{"name": "coop", "url": "https://coopwork.ai/mcp"}])
+        self.assertEqual(data["env"], {})
+
+    def test_codex_mcp_overrides(self):
+        self.patches()
+        c, data, _ = self.run_json(code.cmd, Args(json=True, tool="codex",
+                                                  mcp=["coop=https://coopwork.ai/mcp", "http://localhost:8080/mcp"]),
+                                   {"budget_gb": 24}, [M])
+        self.assertEqual(c, 0)
+        self.assertEqual(data["command"][5:], ["--", "-c", 'mcp_servers.coop.url="https://coopwork.ai/mcp"',
+                                               "-c", 'mcp_servers.localhost.url="http://localhost:8080/mcp"'])
+
+    def test_opencode_mcp_file_no_extra_args(self):
+        self.patches()
+        c, data, _ = self.run_json(code.cmd, Args(json=True, tool="opencode", mcp=["coop=https://coopwork.ai/mcp"]),
+                                   {"budget_gb": 24}, [M])
+        self.assertEqual(c, 0)
+        # no arguments after the model: ollama launch keeps sizing OpenCode's context
+        self.assertEqual(data["command"], ["ollama", "launch", "opencode", "--model", "my-ai:latest"])
+        path = data["env"]["OPENCODE_CONFIG"]
+        self.assertEqual(Path(path).parent, state.HOME)
+        self.assertEqual(json.loads(Path(path).read_text())["mcp"],
+                         {"coop": {"type": "remote", "url": "https://coopwork.ai/mcp", "enabled": True}})
+
+    def test_opencode_mcp_respects_own_config(self):
+        self.patches()
+        with mock.patch.dict("os.environ", {"OPENCODE_CONFIG": "/home/me/opencode.json"}):
+            c, data, _ = self.run_json(code.cmd, Args(json=True, tool="opencode", mcp=["https://coopwork.ai/mcp"]),
+                                       {"budget_gb": 24}, [M])
+        self.assertEqual(c, 2)
+        self.assertIn("OPENCODE_CONFIG", data["error"])
+
+    def test_bad_mcp_stops_before_ollama(self):
+        with mock.patch.object(ollama, "installed") as installed:
+            c, data, _ = self.run_json(code.cmd, Args(json=True, tool="claude", mcp=["coop=ftp://x"]), {}, [])
+        self.assertEqual(c, 2)
+        self.assertIn("http or https", data["error"])
+        installed.assert_not_called()
+
+    def test_launches_opencode_with_mcp_env(self):
+        self.patches()
+        state.save({"my_ai": {"ref": "hf.co/test-org/alpha-9b-GGUF:Q4_K_M", "num_ctx": 65536}})
+        with mock.patch("subprocess.call", return_value=0) as call:
+            c, out, _ = self.run_cmd(code.cmd, Args(tool="opencode", mcp=["coop=https://coopwork.ai/mcp"]),
+                                     {"budget_gb": 24}, [M])
+        self.assertEqual(c, 0)
+        self.assertEqual(call.call_args[0][0], ["/usr/bin/ollama", "launch", "opencode", "--model", "my-ai:latest"])
+        env = call.call_args[1]["env"]
+        self.assertTrue(env["OPENCODE_CONFIG"].endswith(code.OPENCODE_MCP_FILE))
+        self.assertEqual(env.get("PATH"), os.environ.get("PATH"))
+        self.assertIn("MCP server for this session: coop", out)
+
+    def test_remove_lists_opencode_mcp_file(self):
+        self.patches()
+        self.run_json(code.cmd, Args(json=True, tool="opencode", mcp=["https://coopwork.ai/mcp"]),
+                      {"budget_gb": 24}, [M])
+        items = remove.plan({}, [])
+        self.assertEqual([i["name"] for i in items], [str(state.HOME / code.OPENCODE_MCP_FILE)])
+
+    def test_launch_without_mcp_unchanged(self):
+        self.patches()
+        with mock.patch("subprocess.call", return_value=0) as call:
+            self.run_cmd(code.cmd, Args(tool="codex"), {"budget_gb": 24}, [M])
+        self.assertEqual(call.call_args[1], {})
 
 
 class RemoveTests(FeatureTest):
